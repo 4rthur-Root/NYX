@@ -16,3 +16,4 @@
 > NYX - correlate, detect, respond.
 Log correlation engine + SOAR for Windows, OPNsense & Linux/AD environments.
 
+Can You have a fully functional SIEM without burning 
