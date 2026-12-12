@@ -1,4 +1,5 @@
 import pytest
+import shutil
 from soar.db import connection
 
 @pytest.fixture
@@ -14,3 +15,33 @@ def migrations_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(connection, "MIGRATIONS_DIR", mig)
     yield mig
     connection.close_connection()
+
+
+REAL_MIGRATIONS = connection.MIGRATIONS_DIR  # capturé avant le monkeypatch
+
+def test_002_keeps_rows_and_foreign_key(migrations_dir):
+    shutil.copy(REAL_MIGRATIONS / "001_initial_schema.sql", migrations_dir)
+    connection.initialize_db()
+    conn = connection.get_connection()
+    conn.execute(
+        "INSERT INTO alerts (alert_id, rule_id, severity, target_host, target_ip, timestamp) "
+        "VALUES ('a1', 'R1', 'CRITICAL', 'h', '10.0.1.20', 1)"
+    )
+    conn.execute(
+        "INSERT INTO responses (response_id, alert_id, action, status, "
+        "alert_timestamp, response_timestamp, latency_ms) "
+        "VALUES ('r1', 'a1', 'none', 'skipped', 1, 2, 1)"
+    )
+    conn.commit()
+
+    shutil.copy(REAL_MIGRATIONS / "002_alerts_nullable_target_ip.sql", migrations_dir)
+    connection.initialize_db()
+
+    assert conn.execute("SELECT target_ip FROM alerts WHERE alert_id='a1'").fetchone()[0] == "10.0.1.20"
+    conn.execute(
+        "INSERT INTO alerts (alert_id, rule_id, severity, target_host, target_ip, timestamp) "
+        "VALUES ('a2', 'R1', 'CRITICAL', 'h', NULL, 1)"
+    )
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    fk = conn.execute("PRAGMA foreign_key_list(responses)").fetchall()
+    assert fk[0]["table"] == "alerts"
