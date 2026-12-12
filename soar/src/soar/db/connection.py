@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import logging
 import sqlite3
 from pathlib import Path
@@ -34,12 +35,54 @@ def close_connection():
         logger.info("Connexion SQLite fermée")
 
 
-def initialize_db():
-    conn = get_connection()
-    migration_files = sorted(MIGRATIONS_DIR.glob("*.sql"))
-    for f in migration_files:
-        sql = f.read_text()
-        if sql.strip():
-            conn.executescript(sql)
-            logger.info("Migration appliquée: %s", f.name)
+def _ensure_migrations_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS schema_migrations (
+               version TEXT PRIMARY KEY,
+               applied_at INTEGER NOT NULL
+           )"""
+    )
     conn.commit()
+
+
+def _applied_versions(conn: sqlite3.Connection) -> set[str]:
+    rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
+    return {r["version"] for r in rows}
+
+
+def _apply_migration(conn: sqlite3.Connection, path: Path) -> None:
+    sql = path.read_text(encoding="utf-8")
+    conn.commit()  
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        conn.executescript(sql)
+        violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            raise sqlite3.IntegrityError(
+                f"foreign_key_check: {len(violations)} violation(s) après {path.name}"
+            )
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+            (path.name, int(time.time())),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
+def initialize_db() -> None:
+    conn = get_connection()
+    _ensure_migrations_table(conn)
+    applied = _applied_versions(conn)
+
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        if path.name in applied:
+            logger.debug("Migration déjà appliquée: %s", path.name)
+            continue
+        if not path.read_text(encoding="utf-8").strip():
+            continue
+        _apply_migration(conn, path)
+        logger.info("Migration appliquée: %s", path.name)
