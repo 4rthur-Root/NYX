@@ -37,6 +37,11 @@ def handle_block_ip(alert: Alert, decision: Decision) -> Response:
             status="failed",  
             error="attacker_ip is None, cannot block",
         )
+        
+    logger.info(
+        "block_ip — scenario=%s rule=%s ip=%s target=%s",
+        decision.scenario_type, alert.rule_id, ip, alert.target_host,
+    )
 
     opnsense = client.block_ip(ip)
     status = "success" if opnsense.api_status_code == 200 else "failed"

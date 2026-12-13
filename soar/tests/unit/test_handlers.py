@@ -1,5 +1,8 @@
 import uuid
 from unittest.mock import patch
+from dataclasses import replace
+
+import pytest
 
 from soar.engine import rules
 from soar.handlers.handler import (
@@ -9,9 +12,6 @@ from soar.handlers.handler import (
     handle_ignore,
     handle_notify,
 )
-from soar.handlers.s3_handler import S3Handler
-from soar.handlers.smb_handler import SmbHandler
-from soar.handlers.ssh_handler import SshHandler
 from soar.models.alert import Alert, EventDetail
 from soar.models.decision import Decision
 from soar.models.response import OpnsenseResult, Response
@@ -158,156 +158,7 @@ class TestHandlerRegistry:
         for action in rules.PLAYBOOK.values():
             assert action in HANDLERS, f"Missing handler for action: {action}"
 
-
-class TestSshHandler:
-    def test_can_handle_s1(self):
-        handler = SshHandler()
-        assert handler.can_handle("S1") is True
-
-    def test_cannot_handle_other_scenarios(self):
-        handler = SshHandler()
-        assert handler.can_handle("S2") is False
-        assert handler.can_handle("S3") is False
-
-    def test_execute_calls_block_ip(self):
-        handler = SshHandler()
-        with patch("soar.handlers.ssh_handler.handle_block_ip") as mock_block:
-            mock_block.return_value = Response(
-                response_id="resp-a1",
-                alert_id="a1",
-                alert_timestamp=1,
-                response_timestamp=2,
-                latency_ms=1,
-                action="block_ip",
-                status="success",
-            )
-            resp = handler.execute(S1_ALERT, S1_DECISION)
-            assert resp.action == "block_ip"
-            assert mock_block.called
-
-
-class TestSmbHandler:
-    def test_can_handle_s2(self):
-        handler = SmbHandler()
-        assert handler.can_handle("S2") is True
-
-    def test_cannot_handle_other_scenarios(self):
-        handler = SmbHandler()
-        assert handler.can_handle("S1") is False
-        assert handler.can_handle("S3") is False
-
-    def test_execute_calls_block_ip(self):
-        handler = SmbHandler()
-        with patch("soar.handlers.smb_handler.handle_block_ip") as mock_block:
-            mock_block.return_value = Response(
-                response_id="resp-a1",
-                alert_id="a1",
-                alert_timestamp=1,
-                response_timestamp=2,
-                latency_ms=1,
-                action="block_ip",
-                status="success",
-            )
-            dec = Decision(alert=S1_ALERT, scenario_type="S2", action="block_ip")
-            resp = handler.execute(S1_ALERT, dec)
-            assert resp.action == "block_ip"
-            assert mock_block.called
-
-
-class TestS3Handler:
-    def test_can_handle_s3(self):
-        handler = S3Handler()
-        assert handler.can_handle("S3") is True
-
-    def test_cannot_handle_other_scenarios(self):
-        handler = S3Handler()
-        assert handler.can_handle("S1") is False
-        assert handler.can_handle("S2") is False
-
-    def test_execute_notify_without_ip(self):
-        handler = S3Handler()
-        alert_no_ip = Alert(
-            alert_id="a3",
-            timestamp=1,
-            rule_id="MALICIOUS_FILE_EXEC_001",
-            severity="CRITICAL",
-            attacker_ip=None,
-            target_host="DESKTOP-PME",
-            target_ip="10.0.1.30",
-            mitre_tactic="TA0002",
-            mitre_technique="T1204",
-            events_count=3,
-            events_details=[],
-        )
-        dec = Decision(alert=alert_no_ip, scenario_type="S3", action="notify")
-        with patch("soar.handlers.s3_handler.handle_notify") as mock_notify:
-            mock_notify.return_value = Response(
-                response_id="resp-a3",
-                alert_id="a3",
-                alert_timestamp=1,
-                response_timestamp=2,
-                latency_ms=1,
-                action="notify",
-                status="success",
-            )
-            resp = handler.execute(alert_no_ip, dec)
-            assert resp.action == "notify"
-            assert resp.status == "success"
-            assert resp.opnsense is None
-            assert mock_notify.called
-
-    def test_execute_notify_with_ip_also_blocks(self):
-        handler = S3Handler()
-        dec = Decision(alert=S1_ALERT, scenario_type="S3", action="notify")
-        with patch("soar.handlers.s3_handler.handle_notify") as mock_notify:
-            with patch("soar.handlers.s3_handler.handle_block_ip") as mock_block:
-                mock_notify.return_value = Response(
-                    response_id="resp-a1",
-                    alert_id="a1",
-                    alert_timestamp=1,
-                    response_timestamp=2,
-                    latency_ms=1,
-                    action="notify",
-                    status="success",
-                )
-                mock_block.return_value = Response(
-                    response_id="resp-a1",
-                    alert_id="a1",
-                    alert_timestamp=1,
-                    response_timestamp=2,
-                    latency_ms=1,
-                    action="block_ip",
-                    status="success",
-                    opnsense=OpnsenseResult(api_status_code=200, retry_count=1),
-                )
-                resp = handler.execute(S1_ALERT, dec)
-                assert mock_notify.called
-                assert mock_block.called
-                assert resp.action == "notify"
-                assert resp.opnsense is not None
-
-
 class TestGetHandlerDispatcher:
-    def test_returns_ssh_for_s1(self):
-        dec = Decision(alert=S1_ALERT, scenario_type="S1", action="block_ip")
-        fn = get_handler(dec)
-        assert fn is not None
-        assert fn.__name__ == "execute"
-        assert fn.__self__.__class__.__name__ == "SshHandler"
-
-    def test_returns_smb_for_s2(self):
-        dec = Decision(alert=S1_ALERT, scenario_type="S2", action="block_ip")
-        fn = get_handler(dec)
-        assert fn is not None
-        assert fn.__name__ == "execute"
-        assert fn.__self__.__class__.__name__ == "SmbHandler"
-
-    def test_returns_s3_for_s3(self):
-        dec = Decision(alert=S1_ALERT, scenario_type="S3", action="notify")
-        fn = get_handler(dec)
-        assert fn is not None
-        assert fn.__name__ == "execute"
-        assert fn.__self__.__class__.__name__ == "S3Handler"
 
     def test_returns_ignore_for_none_action(self):
         dec = Decision(alert=S1_ALERT, scenario_type="S1", action="none")
@@ -323,6 +174,37 @@ class TestGetHandlerDispatcher:
         dec = Decision(alert=S1_ALERT, scenario_type="UNKNOWN", action="block_ip")
         fn = get_handler(dec)
         assert fn is handle_block_ip
+        
+    @pytest.mark.parametrize("rule_id", sorted(rules.PLAYBOOK))
+    def test_handler_matches_playbook_action(self, rule_id):
+        action = rules.PLAYBOOK[rule_id]
+        decision = Decision(
+            alert=replace(S1_ALERT, rule_id=rule_id),
+            scenario_type=rules.RULE_TO_SCENARIO[rule_id],
+            action=action,
+        )
+        assert get_handler(decision) is HANDLERS[action]
+
+    def test_notify_override_on_ssh_scenario_does_not_block(self):
+        decision = Decision(alert=S1_ALERT, scenario_type="S1", action="notify")
+        with patch("soar.handlers.core.OPNsenseClient") as opnsense:
+            response = get_handler(decision)(S1_ALERT, decision)
+
+        opnsense.assert_not_called()
+        assert response.action == "notify"
+        assert response.status == "success"
+
+    def test_s3_notify_never_calls_opnsense(self):
+        alert = replace(
+            S1_ALERT, rule_id="MALICIOUS_FILE_EXEC_001", attacker_ip="1.2.3.4"
+        )
+        decision = Decision(alert=alert, scenario_type="S3", action="notify")
+        with patch("soar.handlers.core.OPNsenseClient") as opnsense:
+            response = get_handler(decision)(alert, decision)
+
+        opnsense.assert_not_called()
+        assert response.action == "notify"
+        assert response.status == "success"
         
         
         
