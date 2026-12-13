@@ -22,7 +22,7 @@ class AlertParser:
 
     def parse_dict(self, data: dict[str, Any]) -> Alert:
         try:
-            jsonschema.validate(data, self._schema)
+            jsonschema.validate(data, self._schema, format_checker=jsonschema.FormatChecker())
         except jsonschema.ValidationError as e:
             raise AlertValidationError(str(e)) from e
 
