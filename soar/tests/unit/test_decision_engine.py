@@ -187,4 +187,5 @@ class TestUnknownRuleId:
         d = engine.decide(alert)
 
         assert d.action == "none"
-        assert d.skip_reason == "whitelisted"
+        assert d.scenario_type == "UNKNOWN"
+        assert d.skip_reason == "unknown_rule"

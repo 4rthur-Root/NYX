@@ -25,7 +25,7 @@ class DecisionEngine:
                 alert=alert,
                 scenario_type="UNKNOWN",
                 action="none",
-                skip_reason="whitelisted",
+                skip_reason="unknown_rule",
             )
 
         if alert.severity == "WARNING":
