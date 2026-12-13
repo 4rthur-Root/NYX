@@ -1,6 +1,4 @@
 soar:
-  severity_threshold: "CRITICAL"
-  response_timeout_s: 5
   abuseipdb_score_threshold: 50
   abuseipdb_circuit_breaker_cooldown_s: 300
   rule_ttl_hours: 48

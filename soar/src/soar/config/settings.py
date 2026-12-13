@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+
 from dotenv import load_dotenv
 import yaml
 
@@ -45,14 +46,6 @@ class Settings:
             raise EnvironmentError(msg)
 
     @property
-    def severity_threshold(self) -> str:
-        return self._config["soar"]["severity_threshold"]
-
-    @property
-    def response_timeout_s(self) -> int:
-        return self._config["soar"]["response_timeout_s"]
-
-    @property
     def abuseipdb_score_threshold(self) -> int:
         return self._config["soar"]["abuseipdb_score_threshold"]
 
@@ -63,10 +56,6 @@ class Settings:
     @property
     def rule_ttl_hours(self) -> int:
         return self._config["soar"]["rule_ttl_hours"]
-
-    @property
-    def handler_mapping(self) -> dict:
-        return dict(self._config["handlers"])
 
     def _resolve(self, raw: str) -> Path:
         p = Path(raw)
