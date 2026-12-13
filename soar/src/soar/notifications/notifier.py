@@ -39,7 +39,7 @@ class Notifier:
             return
 
         success = sum(1 for r in recent if r.status == "success")
-        failed = sum(1 for r in recent if r.status == "error")
+        failed = sum(1 for r in recent if r.status == "failed") 
         skipped = sum(1 for r in recent if r.status == "skipped")
 
         lines = [
@@ -64,7 +64,7 @@ class Notifier:
         self._try_smtp("SOAR — Résumé quotidien", body)
 
     def _should_notify(self, response: Response) -> bool:
-        if response.status == "error":
+        if response.status == "failed": 
             return True
         if response.enrichment and response.enrichment.abuseipdb_score is not None:
             if response.enrichment.abuseipdb_score > 95:

@@ -80,7 +80,7 @@ class TestBlockIpHandler:
 
             resp = handle_block_ip(S1_ALERT, S1_DECISION)
 
-        assert resp.status == "error"
+        assert resp.status == "failed"
         assert resp.opnsense is not None
         assert resp.opnsense.api_status_code == 500
 
@@ -99,7 +99,7 @@ class TestBlockIpHandler:
 
         resp = handle_block_ip(alert_null_ip, dec)
 
-        assert resp.status == "error"
+        assert resp.status =="failed"
         assert resp.error == "attacker_ip is None, cannot block"
         assert resp.opnsense is None
 

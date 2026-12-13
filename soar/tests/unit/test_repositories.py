@@ -198,7 +198,7 @@ class TestResponseRepository:
             response_timestamp=2,
             latency_ms=1,
             action="block_ip",
-            status="error",
+            status="failed",
             error="API timeout",
         )
         repo.save(failed)

@@ -45,3 +45,30 @@ def test_002_keeps_rows_and_foreign_key(migrations_dir):
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     fk = conn.execute("PRAGMA foreign_key_list(responses)").fetchall()
     assert fk[0]["table"] == "alerts"
+
+def test_003_converts_error_status_to_failed(migrations_dir):
+    for name in ("001_initial_schema.sql", "002_alerts_nullable_target_ip.sql"):
+        shutil.copy(REAL_MIGRATIONS / name, migrations_dir)
+    connection.initialize_db()
+    conn = connection.get_connection()
+    conn.execute(
+        "INSERT INTO alerts (alert_id, rule_id, severity, target_host, timestamp) "
+        "VALUES ('a1', 'R1', 'CRITICAL', 'h', 1)"
+    )
+    for rid, status in (("r-err", "error"), ("r-ok", "success")):
+        conn.execute(
+            "INSERT INTO responses (response_id, alert_id, action, status, "
+            "alert_timestamp, response_timestamp, latency_ms) "
+            "VALUES (?, 'a1', 'block_ip', ?, 1, 2, 1)",
+            (rid, status),
+        )
+    conn.commit()
+
+    shutil.copy(REAL_MIGRATIONS / "003_status_failed.sql", migrations_dir)
+    connection.initialize_db()
+
+    rows = conn.execute("SELECT response_id, status FROM responses").fetchall()
+    assert {r["response_id"]: r["status"] for r in rows} == {
+        "r-err": "failed",
+        "r-ok": "success",
+    }

@@ -34,12 +34,12 @@ def handle_block_ip(alert: Alert, decision: Decision) -> Response:
     if not ip:
         return Response(
             **_base_response(alert, decision),
-            status="error",
+            status="failed",  
             error="attacker_ip is None, cannot block",
         )
 
     opnsense = client.block_ip(ip)
-    status = "success" if opnsense.api_status_code == 200 else "error"
+    status = "success" if opnsense.api_status_code == 200 else "failed"
 
     return Response(
         **_base_response(alert, decision),
