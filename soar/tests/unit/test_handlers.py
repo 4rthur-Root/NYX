@@ -1,6 +1,10 @@
 import uuid
 from unittest.mock import patch
 from dataclasses import replace
+import json
+from pathlib import Path
+
+import jsonschema
 
 import pytest
 
@@ -220,3 +224,41 @@ def test_response_id_is_a_unique_uuid():
 
     assert str(uuid.UUID(r1.response_id)) == r1.response_id
     assert r1.response_id != r2.response_id
+    
+
+RESPONSE_SCHEMA = json.loads(
+    (Path(__file__).resolve().parents[3] / "docs" / "response-scheme.json").read_text()
+)
+
+
+def _assert_conforms(response):
+    jsonschema.validate(
+        response.to_dict(),
+        RESPONSE_SCHEMA,
+        format_checker=jsonschema.FormatChecker(),
+    )
+
+
+VALID_ALERT = replace(S1_ALERT, alert_id="11111111-1111-4111-8111-111111111111")
+
+
+def test_unknown_rule_response_conforms_to_schema():
+    decision = Decision(
+        alert=VALID_ALERT, scenario_type="UNKNOWN",
+        action="none", skip_reason="unknown_rule",
+    )
+    _assert_conforms(handle_ignore(VALID_ALERT, decision))
+
+
+def test_notify_response_conforms_to_schema():
+    decision = Decision(alert=VALID_ALERT, scenario_type="S3", action="notify")
+    _assert_conforms(handle_notify(VALID_ALERT, decision))
+
+
+def test_failed_response_conforms_to_schema():
+    alert = replace(VALID_ALERT, attacker_ip=None)
+    decision = Decision(alert=alert, scenario_type="S1", action="block_ip")
+    response = handle_block_ip(alert, decision)
+
+    assert response.status == "failed"
+    _assert_conforms(response)
