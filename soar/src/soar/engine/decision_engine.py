@@ -16,7 +16,10 @@ logger = logging.getLogger("soar.engine")
 class DecisionEngine:
     def __init__(self, abuseipdb: Optional[AbuseIPDBClient] = None):
         self._abuseipdb = abuseipdb or AbuseIPDBClient()
-
+        self._whitelist = [
+            ipaddress.ip_network(cidr, strict=False)
+            for cidr in settings.whitelist_cidrs
+        ]
     def decide(self, alert: Alert) -> Decision:
         scenario_type = rules.RULE_TO_SCENARIO.get(alert.rule_id)
         if scenario_type is None:
@@ -75,9 +78,7 @@ class DecisionEngine:
     def _is_whitelisted(self, ip: str) -> bool:
         try:
             addr = ipaddress.ip_address(ip)
-            for cidr in rules.WHITELIST:
-                if addr in ipaddress.ip_network(cidr, strict=False):
-                    return True
         except ValueError:
             logger.warning("IP invalide pour whitelist: %s", ip)
-        return False
+            return False
+        return any(addr in network for network in self._whitelist)

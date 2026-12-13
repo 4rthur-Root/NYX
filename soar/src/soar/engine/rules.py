@@ -20,8 +20,3 @@ RULE_TO_SCENARIO: dict[str, str] = {
 
 SCENARIOS_EXPECTING_IP: set[str] = {"S1", "S2", "S4", "S5", "S6"}
 
-WHITELIST: list[str] = [
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
-]

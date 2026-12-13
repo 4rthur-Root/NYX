@@ -157,6 +157,16 @@ class Settings:
     @property
     def smtp_to(self) -> str | None:
         return os.getenv("SMTP_TO")
+    
+    @property
+    def whitelist_cidrs(self) -> list[str]:
+        value = self._config["soar"].get("whitelist_cidrs")
+        if not isinstance(value, list):
+            raise ValueError(
+                "config.yaml: soar.whitelist_cidrs doit être une liste "
+                "(éventuellement vide: [])"
+            )
+        return [str(v) for v in value]
 
 
 settings = Settings()
