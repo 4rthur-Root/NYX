@@ -63,6 +63,7 @@
                 "severity_warning",
                 "attacker_ip_null",
                 "whitelisted",
+                "unknown_rule",
                 null
             ],
             "description": "Raison du skip si status=skipped. DOIT être null si status != skipped. Cohérence validée côté code Python, pas par le schéma."

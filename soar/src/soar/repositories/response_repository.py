@@ -84,7 +84,7 @@ class ResponseRepository:
     def list_failed(self, limit: int = 50) -> list[Response]:
         conn = get_connection()
         rows = conn.execute(
-            "SELECT * FROM responses WHERE status = 'error' ORDER BY created_at DESC LIMIT ?",
+            "SELECT * FROM responses WHERE status = 'failed' ORDER BY created_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
         return [self._row_to_response(r, conn) for r in rows]

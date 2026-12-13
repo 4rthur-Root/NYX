@@ -2,8 +2,11 @@ import json
 import sqlite3
 import time
 from pathlib import Path
+from dataclasses import replace
+
 
 import pytest
+
 
 from soar.config.settings import settings
 from soar.db.connection import close_connection, get_connection, initialize_db
@@ -116,6 +119,16 @@ class TestAlertRepository:
         repo.save(SAMPLE_ALERT)
         repo.save(SAMPLE_ALERT)
         assert repo.exists("alert-uuid-001") is True
+        
+    def test_save_with_null_target_ip(self):
+        repo = AlertRepository()
+        alert = replace(SAMPLE_ALERT, alert_id="alert-null-ip", target_ip=None)
+        repo.save(alert)
+
+        assert repo.exists("alert-null-ip") is True
+        loaded = repo.get_by_id("alert-null-ip")
+        assert loaded is not None
+        assert loaded.target_ip is None
 
 
 class TestResponseRepository:
@@ -185,7 +198,7 @@ class TestResponseRepository:
             response_timestamp=2,
             latency_ms=1,
             action="block_ip",
-            status="error",
+            status="failed",
             error="API timeout",
         )
         repo.save(failed)
@@ -200,7 +213,20 @@ class TestResponseRepository:
         repo.save(SAMPLE_RESPONSE)
         results = repo.list_recent(limit=10)
         assert len(results) >= 1
+        
+    def test_save_response_for_alert_with_null_target_ip(self):
+        AlertRepository().save(
+            replace(SAMPLE_ALERT, alert_id="alert-null-ip", target_ip=None)
+        )
+        response = replace(
+            SAMPLE_RESPONSE,
+            response_id="resp-alert-null-ip",
+            alert_id="alert-null-ip",
+        )
+        repo = ResponseRepository()
+        repo.save(response)
 
+        assert repo.get_by_alert_id("alert-null-ip") is not None
 
 class TestAuditRepository:
     def test_insert_event(self):

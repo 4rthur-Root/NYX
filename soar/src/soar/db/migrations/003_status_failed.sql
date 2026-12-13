@@ -1,0 +1,1 @@
+UPDATE responses SET status = 'failed' WHERE status = 'error';

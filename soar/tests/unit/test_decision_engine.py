@@ -5,6 +5,7 @@ import pytest
 from soar.engine import DecisionEngine
 from soar.engine import rules
 from soar.models.alert import Alert, EventDetail
+from soar.config.settings import settings
 
 
 S1_CRITICAL = Alert(
@@ -102,22 +103,41 @@ class TestAttackerIpNull:
 
 
 class TestWhitelist:
-    def test_skips_private_ip(self, engine):
-        alert = Alert(
-            alert_id="w2",
-            timestamp=1,
-            rule_id="SSH_BRUTEFORCE_001",
-            severity="CRITICAL",
-            attacker_ip="192.168.1.1",
-            target_host="h", target_ip="1.2.3.4",
-            mitre_tactic="TA0006", mitre_technique="T1110",
-            events_count=1, events_details=[],
-        )
-
+    def test_skips_lab_infrastructure_ip(self, engine):
+        alert = dataclasses.replace(S1_CRITICAL, alert_id="w2", attacker_ip="10.0.1.20")
         d = engine.decide(alert)
-
         assert d.action == "none"
         assert d.skip_reason == "whitelisted"
+
+    def test_attacker_machine_is_not_whitelisted(self, engine, mocker):
+        mocker.patch.object(
+            engine._abuseipdb, "get_reputation",
+            return_value=engine._abuseipdb._fallback_or_default("10.0.1.50"),
+        )
+        alert = dataclasses.replace(S1_CRITICAL, alert_id="w4", attacker_ip="10.0.1.50")
+        d = engine.decide(alert)
+        assert d.action == "block_ip"
+        assert d.skip_reason is None
+
+    def test_empty_whitelist_whitelists_nothing(self, monkeypatch, mocker):
+        monkeypatch.setitem(settings._config["soar"], "whitelist_cidrs", [])
+        engine = DecisionEngine()
+        mocker.patch.object(
+            engine._abuseipdb, "get_reputation",
+            return_value=engine._abuseipdb._fallback_or_default("1.2.3.4"),
+        )
+        alert = dataclasses.replace(S1_CRITICAL, alert_id="w5", attacker_ip="10.0.1.20")
+        assert engine.decide(alert).skip_reason is None
+
+    def test_missing_whitelist_key_is_a_config_error(self, monkeypatch):
+        monkeypatch.delitem(settings._config["soar"], "whitelist_cidrs")
+        with pytest.raises(ValueError):
+            DecisionEngine()
+
+    def test_invalid_whitelist_entry_is_a_config_error(self, monkeypatch):
+        monkeypatch.setitem(settings._config["soar"], "whitelist_cidrs", ["pas-une-ip"])
+        with pytest.raises(ValueError):
+            DecisionEngine()
 
     def test_does_not_skip_public_ip(self, engine, mocker):
         mocker.patch.object(engine._abuseipdb, "get_reputation",
@@ -187,4 +207,5 @@ class TestUnknownRuleId:
         d = engine.decide(alert)
 
         assert d.action == "none"
-        assert d.skip_reason == "whitelisted"
+        assert d.scenario_type == "UNKNOWN"
+        assert d.skip_reason == "unknown_rule"

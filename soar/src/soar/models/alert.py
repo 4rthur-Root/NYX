@@ -30,7 +30,7 @@ class Alert:
     rule_id: str
     severity: str
     target_host: str
-    target_ip: str
+    target_ip:  Optional[str]
     mitre_tactic: str
     mitre_technique: str
     events_count: int

@@ -69,7 +69,7 @@ class TestValidAlerts:
 
     def test_attacker_ip_none_no_exception(self, parser):
         payload = dict(S1_VALID)
-        payload.update({"alert_id": "xxx", "attacker_ip": None})
+        payload.update({"alert_id": "11111111-1111-4111-8111-111111111111", "attacker_ip": None})        
         alert = parser.parse_dict(payload)
         assert alert.attacker_ip is None
 
@@ -96,3 +96,15 @@ class TestInvalidAlerts:
     def test_empty_dict_raises_error(self, parser):
         with pytest.raises(AlertValidationError):
             parser.parse_dict({})
+            
+    def test_invalid_uuid_is_rejected(self, parser):
+        payload = dict(S1_VALID)
+        payload["alert_id"] = "pas-un-uuid"     
+        with pytest.raises(AlertValidationError):
+            parser.parse_dict(payload)
+
+    def test_invalid_attacker_ip_is_rejected(self, parser):
+        payload = dict(S1_VALID)
+        payload["attacker_ip"] = "999.1.1.1"
+        with pytest.raises(AlertValidationError):
+            parser.parse_dict(payload)

@@ -22,7 +22,7 @@ class AlertParser:
 
     def parse_dict(self, data: dict[str, Any]) -> Alert:
         try:
-            jsonschema.validate(data, self._schema)
+            jsonschema.validate(data, self._schema, format_checker=jsonschema.FormatChecker())
         except jsonschema.ValidationError as e:
             raise AlertValidationError(str(e)) from e
 
@@ -71,7 +71,7 @@ class AlertParser:
             rule_id=data["rule_id"],
             severity=data["severity"],
             target_host=data["target_host"],
-            target_ip=data["target_ip"],
+            target_ip=data.get("target_ip"),
             mitre_tactic=data["mitre_tactic"],
             mitre_technique=data["mitre_technique"],
             events_count=events["count"],

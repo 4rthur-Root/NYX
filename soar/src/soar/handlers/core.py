@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 
 from soar.integrations import OPNsenseClient
 from soar.models.alert import Alert
@@ -14,14 +15,15 @@ logger = logging.getLogger("soar.handlers")
 def _base_response(alert: Alert, decision: Decision) -> dict:
     now_ms = int(time.time() * 1000)
     return {
-        "response_id": f"resp-{alert.alert_id}",
+        "response_id": str(uuid.uuid4()),
         "alert_id": alert.alert_id,
         "alert_timestamp": alert.timestamp,
         "response_timestamp": now_ms,
-        "latency_ms": now_ms - alert.timestamp,
+        "latency_ms": now_ms - alert.timestamp,               
         "action": decision.action,
         "skip_reason": decision.skip_reason,
         "enrichment": decision.enrichment,
+        
     }
 
 
@@ -32,12 +34,17 @@ def handle_block_ip(alert: Alert, decision: Decision) -> Response:
     if not ip:
         return Response(
             **_base_response(alert, decision),
-            status="error",
+            status="failed",  
             error="attacker_ip is None, cannot block",
         )
+        
+    logger.info(
+        "block_ip — scenario=%s rule=%s ip=%s target=%s",
+        decision.scenario_type, alert.rule_id, ip, alert.target_host,
+    )
 
     opnsense = client.block_ip(ip)
-    status = "success" if opnsense.api_status_code == 200 else "error"
+    status = "success" if opnsense.api_status_code == 200 else "failed"
 
     return Response(
         **_base_response(alert, decision),
