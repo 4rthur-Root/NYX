@@ -1,3 +1,4 @@
+import uuid
 from unittest.mock import patch
 
 from soar.engine import rules
@@ -322,3 +323,18 @@ class TestGetHandlerDispatcher:
         dec = Decision(alert=S1_ALERT, scenario_type="UNKNOWN", action="block_ip")
         fn = get_handler(dec)
         assert fn is handle_block_ip
+        
+        
+        
+def test_response_id_is_a_unique_uuid():
+    decision = Decision(
+        alert=S1_ALERT,
+        scenario_type="S1",
+        action="none",
+        skip_reason="whitelisted",
+    )
+    r1 = handle_ignore(S1_ALERT, decision)
+    r2 = handle_ignore(S1_ALERT, decision)
+
+    assert str(uuid.UUID(r1.response_id)) == r1.response_id
+    assert r1.response_id != r2.response_id
