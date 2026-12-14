@@ -17,7 +17,10 @@ MAX_RETRIES = 3
 
 class OPNsenseClient:
     def __init__(self):
-        self._base_url = settings.opnsense_api_url.rstrip("/")
+        base = settings.opnsense_api_url.rstrip("/")
+        if base.endswith("/api"):
+            base = base[: -len("/api")]
+        self._base_url = base
         self._auth = HTTPBasicAuth(
             settings.opnsense_api_key,
             settings.opnsense_api_secret,
