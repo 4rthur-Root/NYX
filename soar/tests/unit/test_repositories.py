@@ -227,6 +227,68 @@ class TestResponseRepository:
         repo.save(response)
 
         assert repo.get_by_alert_id("alert-null-ip") is not None
+        
+    def test_save_twice_keeps_one_child_row(self):
+        _save_alert()
+        repo = ResponseRepository()
+        repo.save(SAMPLE_RESPONSE)
+        repo.save(SAMPLE_RESPONSE)
+
+        conn = get_connection()
+        assert conn.execute("SELECT COUNT(*) FROM enrichments").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM opnsense_actions").fetchone()[0] == 1
+
+    def test_resave_updates_enrichment(self):
+        _save_alert()
+        repo = ResponseRepository()
+        repo.save(SAMPLE_RESPONSE)
+        updated = replace(
+            SAMPLE_RESPONSE,
+            enrichment=replace(SAMPLE_RESPONSE.enrichment, abuseipdb_score=12),
+        )
+        repo.save(updated)
+
+        assert repo.get_by_alert_id("alert-uuid-001").enrichment.abuseipdb_score == 12
+
+    def test_resave_keeps_created_at(self):
+        _save_alert()
+        repo = ResponseRepository()
+        repo.save(SAMPLE_RESPONSE)
+        conn = get_connection()
+        conn.execute("UPDATE responses SET created_at = 1000 WHERE response_id = ?",
+                     (SAMPLE_RESPONSE.response_id,))
+        conn.commit()
+
+        repo.save(replace(SAMPLE_RESPONSE, status="failed"))
+
+        row = conn.execute("SELECT created_at, status FROM responses WHERE response_id = ?",
+                           (SAMPLE_RESPONSE.response_id,)).fetchone()
+        assert row["created_at"] == 1000
+        assert row["status"] == "failed"
+
+    def test_resave_without_children_removes_stale_rows(self):
+        _save_alert()
+        repo = ResponseRepository()
+        repo.save(SAMPLE_RESPONSE)
+        repo.save(replace(SAMPLE_RESPONSE, enrichment=None, opnsense=None))
+
+        loaded = repo.get_by_alert_id("alert-uuid-001")
+        assert loaded.enrichment is None
+        assert loaded.opnsense is None
+
+    def test_failed_save_leaves_nothing_behind(self):
+        _save_alert()
+        repo = ResponseRepository()
+        broken = replace(
+            SAMPLE_RESPONSE,
+            opnsense=OpnsenseResult(rule_id="x", blocked_ip="1.2.3.4",
+                                    api_status_code=None, retry_count=1),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            repo.save(broken)
+
+        get_connection().commit()  # simule le commit d'un autre repository
+        assert repo.get_by_alert_id("alert-uuid-001") is None
 
 class TestAuditRepository:
     def test_insert_event(self):

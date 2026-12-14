@@ -14,54 +14,83 @@ logger = logging.getLogger("soar.repositories.response")
 class ResponseRepository:
     def save(self, response: Response):
         conn = get_connection()
-        cur = conn.execute(
-            """INSERT OR REPLACE INTO responses
-               (response_id, alert_id, action, status, skip_reason, error,
-                alert_timestamp, response_timestamp, latency_ms)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                response.response_id,
-                response.alert_id,
-                response.action,
-                response.status,
-                response.skip_reason,
-                response.error,
-                response.alert_timestamp,
-                response.response_timestamp,
-                response.latency_ms,
-            ),
-        )
-
-        if response.enrichment is not None:
+        with conn:  # commit si tout réussit, rollback à la première exception
             conn.execute(
-                """INSERT OR REPLACE INTO enrichments
-                   (response_id, source, abuseipdb_score, country_code, isp, fallback_used)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO responses
+                   (response_id, alert_id, action, status, skip_reason, error,
+                    alert_timestamp, response_timestamp, latency_ms)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(response_id) DO UPDATE SET
+                       alert_id = excluded.alert_id,
+                       action = excluded.action,
+                       status = excluded.status,
+                       skip_reason = excluded.skip_reason,
+                       error = excluded.error,
+                       alert_timestamp = excluded.alert_timestamp,
+                       response_timestamp = excluded.response_timestamp,
+                       latency_ms = excluded.latency_ms""",
                 (
                     response.response_id,
-                    response.enrichment.source,
-                    response.enrichment.abuseipdb_score,
-                    response.enrichment.country_code,
-                    response.enrichment.isp,
-                    1 if response.enrichment.fallback_used else 0,
+                    response.alert_id,
+                    response.action,
+                    response.status,
+                    response.skip_reason,
+                    response.error,
+                    response.alert_timestamp,
+                    response.response_timestamp,
+                    response.latency_ms,
                 ),
             )
 
-        if response.opnsense is not None:
-            conn.execute(
-                """INSERT OR REPLACE INTO opnsense_actions
-                   (response_id, rule_id, blocked_ip, api_status_code, retry_count)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (
-                    response.response_id,
-                    response.opnsense.rule_id,
-                    response.opnsense.blocked_ip,
-                    response.opnsense.api_status_code,
-                    response.opnsense.retry_count,
-                ),
-            )
+            if response.enrichment is not None:
+                conn.execute(
+                    """INSERT INTO enrichments
+                       (response_id, source, abuseipdb_score, country_code, isp, fallback_used)
+                       VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(response_id) DO UPDATE SET
+                           source = excluded.source,
+                           abuseipdb_score = excluded.abuseipdb_score,
+                           country_code = excluded.country_code,
+                           isp = excluded.isp,
+                           fallback_used = excluded.fallback_used""",
+                    (
+                        response.response_id,
+                        response.enrichment.source,
+                        response.enrichment.abuseipdb_score,
+                        response.enrichment.country_code,
+                        response.enrichment.isp,
+                        1 if response.enrichment.fallback_used else 0,
+                    ),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM enrichments WHERE response_id = ?",
+                    (response.response_id,),
+                )
 
-        conn.commit()
+            if response.opnsense is not None:
+                conn.execute(
+                    """INSERT INTO opnsense_actions
+                       (response_id, rule_id, blocked_ip, api_status_code, retry_count)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(response_id) DO UPDATE SET
+                           rule_id = excluded.rule_id,
+                           blocked_ip = excluded.blocked_ip,
+                           api_status_code = excluded.api_status_code,
+                           retry_count = excluded.retry_count""",
+                    (
+                        response.response_id,
+                        response.opnsense.rule_id,
+                        response.opnsense.blocked_ip,
+                        response.opnsense.api_status_code,
+                        response.opnsense.retry_count,
+                    ),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM opnsense_actions WHERE response_id = ?",
+                    (response.response_id,),
+                )
 
     def get_by_alert_id(self, alert_id: str) -> Optional[Response]:
         conn = get_connection()
