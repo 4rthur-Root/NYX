@@ -1,13 +1,30 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from soar.config.settings import settings
+from soar.db.connection import close_connection, initialize_db
 from soar.engine import DecisionEngine
 from soar.handlers.handler import get_handler
+from soar.logging.audit_logger import AuditLogger
 from soar.models.alert import Alert, EventDetail
 from soar.models.decision import Decision
 from soar.models.response import Response
 from soar.orchestrator import AlertOrchestrator
 from soar.parser import AlertParser
+
+@pytest.fixture(autouse=True)
+def _isolated_storage(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "test.db")
+    original = settings._config["paths"]["database"]
+    settings._config["paths"]["database"] = db_path
+    close_connection()
+    initialize_db()
+    monkeypatch.setattr(AuditLogger, "_write_jsonl", lambda self, record: None)
+    yield
+    close_connection()
+    settings._config["paths"]["database"] = original
 
 S1_ALERT = Alert(
     alert_id="a1",
