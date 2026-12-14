@@ -1,6 +1,7 @@
 import pytest
 import shutil
 from soar.db import connection
+import sqlite3
 
 @pytest.fixture
 def migrations_dir(tmp_path, monkeypatch):
@@ -72,3 +73,45 @@ def test_003_converts_error_status_to_failed(migrations_dir):
         "r-err": "failed",
         "r-ok": "success",
     }
+    
+def test_004_dedupes_children_then_enforces_uniqueness(migrations_dir):
+    for name in (
+        "001_initial_schema.sql",
+        "002_alerts_nullable_target_ip.sql",
+        "003_status_failed.sql",
+    ):
+        shutil.copy(REAL_MIGRATIONS / name, migrations_dir)
+    connection.initialize_db()
+    conn = connection.get_connection()
+    conn.execute(
+        "INSERT INTO alerts (alert_id, rule_id, severity, target_host, timestamp) "
+        "VALUES ('a1', 'R1', 'CRITICAL', 'h', 1)"
+    )
+    conn.execute(
+        "INSERT INTO responses (response_id, alert_id, action, status, "
+        "alert_timestamp, response_timestamp, latency_ms) "
+        "VALUES ('r1', 'a1', 'block_ip', 'success', 1, 2, 1)"
+    )
+    for score in (10, 90):
+        conn.execute(
+            "INSERT INTO enrichments (response_id, source, abuseipdb_score, fallback_used) "
+            "VALUES ('r1', 'abuseipdb', ?, 0)", (score,),
+        )
+        conn.execute(
+            "INSERT INTO opnsense_actions (response_id, rule_id, blocked_ip, "
+            "api_status_code, retry_count) VALUES ('r1', 'soar_blocklist', '1.2.3.4', 200, 1)"
+        )
+    conn.commit()
+
+    shutil.copy(REAL_MIGRATIONS / "004_unique_response_children.sql", migrations_dir)
+    connection.initialize_db()
+
+    scores = [r[0] for r in conn.execute(
+        "SELECT abuseipdb_score FROM enrichments WHERE response_id = 'r1'")]
+    assert scores == [90]
+    assert conn.execute("SELECT COUNT(*) FROM opnsense_actions").fetchone()[0] == 1
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO enrichments (response_id, source, fallback_used) "
+            "VALUES ('r1', 'x', 0)"
+        )
