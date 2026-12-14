@@ -13,6 +13,7 @@ from soar.models.decision import Decision
 from soar.models.response import Response
 from soar.orchestrator import AlertOrchestrator
 from soar.parser import AlertParser
+from soar.repositories import ResponseRepository
 
 @pytest.fixture(autouse=True)
 def _isolated_storage(tmp_path, monkeypatch):
@@ -124,7 +125,67 @@ class TestPipeline:
         orch._on_alert(S1_ALERT)
 
         assert any("unknown_action" in r.message for r in caplog.records)
+        
+def _response(status: str = "success", error: str | None = None) -> Response:
+    return Response(
+        response_id="resp-a1",
+        alert_id="a1",
+        alert_timestamp=1,
+        response_timestamp=2,
+        latency_ms=1,
+        action="block_ip",
+        status=status,
+        error=error,
+    )
 
+
+def _orchestrator(engine) -> AlertOrchestrator:
+    return AlertOrchestrator(
+        parser=MagicMock(spec=AlertParser),
+        decision_engine=engine,
+        watch_dir=Path("/tmp/nyx_test"),
+    )
+
+
+
+class TestIdempotence:
+    def test_alert_processed_once_calls_handler_once(self):
+        engine = MagicMock(spec=DecisionEngine)
+        engine.decide.return_value = make_decision("block_ip")
+        orch = _orchestrator(engine)
+        mock_handler = MagicMock(return_value=_response("success"))
+
+        with patch("soar.orchestrator.orchestrator.get_handler", return_value=mock_handler):
+            orch._on_alert(S1_ALERT)
+
+        assert mock_handler.call_count == 1
+
+    def test_replayed_alert_is_not_processed_again(self):
+        engine = MagicMock(spec=DecisionEngine)
+        engine.decide.return_value = make_decision("block_ip")
+        orch = _orchestrator(engine)
+        mock_handler = MagicMock(return_value=_response("success"))
+
+        with patch("soar.orchestrator.orchestrator.get_handler", return_value=mock_handler):
+            orch._on_alert(S1_ALERT)
+            orch._on_alert(S1_ALERT)
+
+        assert mock_handler.call_count == 1
+        assert engine.decide.call_count == 1
+
+    def test_failed_response_also_blocks_replay(self):
+        engine = MagicMock(spec=DecisionEngine)
+        engine.decide.return_value = make_decision("block_ip")
+        orch = _orchestrator(engine)
+        mock_handler = MagicMock(return_value=_response("failed", error="opnsense down"))
+
+        with patch("soar.orchestrator.orchestrator.get_handler", return_value=mock_handler):
+            orch._on_alert(S1_ALERT)
+            orch._on_alert(S1_ALERT)
+
+        assert mock_handler.call_count == 1
+        assert engine.decide.call_count == 1
+        assert ResponseRepository().get_by_alert_id("a1").status == "failed"
 
 class TestStartStop:
     def test_start_creates_watcher(self):

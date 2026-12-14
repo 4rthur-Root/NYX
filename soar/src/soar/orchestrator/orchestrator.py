@@ -14,6 +14,7 @@ from soar.models.decision import Decision
 from soar.models.response import Response
 from soar.parser import AlertParser
 from soar.repositories.alert_repository import AlertRepository
+from soar.repositories.response_repository import ResponseRepository
 from soar.watcher import AlertWatcher
 
 logger = logging.getLogger("soar.orchestrator")
@@ -33,6 +34,7 @@ class AlertOrchestrator:
         self._audit_logger = AuditLogger()
         self._response_writer = ResponseWriter()
         self._alert_repo = AlertRepository()
+        self._response_repo = ResponseRepository()
 
     def start(self):
         self._watcher = AlertWatcher(
@@ -53,6 +55,10 @@ class AlertOrchestrator:
             self._alert_repo.save(alert)
         except Exception:
             logger.exception("Erreur sauvegarde alerte %s", alert.alert_id)
+
+        if self._response_repo.get_by_alert_id(alert.alert_id) is not None:
+            logger.info("Alerte %s déjà traitée, ignorée", alert.alert_id)
+            return
 
         try:
             decision = self._engine.decide(alert)
@@ -75,7 +81,6 @@ class AlertOrchestrator:
             self._on_response(alert, decision, response)
         except Exception:
             logger.exception("Erreur exécution handler pour %s", alert.alert_id)
-
     def _on_response(self, alert: Alert, decision: Decision, response: Response):
         self._audit_logger.log(alert, decision, response)
         self._response_writer.write(response)
