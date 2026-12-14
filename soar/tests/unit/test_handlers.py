@@ -87,6 +87,7 @@ class TestBlockIpHandler:
         assert resp.status == "failed"
         assert resp.opnsense is not None
         assert resp.opnsense.api_status_code == 500
+        assert resp.error is not None
 
     def test_block_ip_null_ip(self):
         alert_null_ip = Alert(
