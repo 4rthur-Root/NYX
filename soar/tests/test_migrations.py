@@ -115,3 +115,27 @@ def test_004_dedupes_children_then_enforces_uniqueness(migrations_dir):
             "INSERT INTO enrichments (response_id, source, fallback_used) "
             "VALUES ('r1', 'x', 0)"
         )
+        
+def test_005_adds_events_details_column(migrations_dir):
+    for name in (
+        "001_initial_schema.sql",
+        "002_alerts_nullable_target_ip.sql",
+        "003_status_failed.sql",
+        "004_unique_response_children.sql",
+    ):
+        shutil.copy(REAL_MIGRATIONS / name, migrations_dir)
+    connection.initialize_db()
+    conn = connection.get_connection()
+    conn.execute(
+        "INSERT INTO alerts (alert_id, rule_id, severity, target_host, timestamp) "
+        "VALUES ('a1', 'R1', 'CRITICAL', 'h', 1)"
+    )
+    conn.commit()
+
+    shutil.copy(REAL_MIGRATIONS / "005_alerts_events_details.sql", migrations_dir)
+    connection.initialize_db()
+
+    columns = [r["name"] for r in conn.execute("PRAGMA table_info(alerts)")]
+    assert "events_details" in columns
+    row = conn.execute("SELECT events_details FROM alerts WHERE alert_id = 'a1'").fetchone()
+    assert row[0] is None

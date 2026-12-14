@@ -129,6 +129,56 @@ class TestAlertRepository:
         loaded = repo.get_by_id("alert-null-ip")
         assert loaded is not None
         assert loaded.target_ip is None
+        
+    def test_events_details_round_trip(self):
+        repo = AlertRepository()
+        repo.save(SAMPLE_ALERT)
+
+        assert repo.get_by_id("alert-uuid-001").events_details == SAMPLE_ALERT.events_details
+        assert repo.list_recent(limit=1)[0].events_details == SAMPLE_ALERT.events_details
+
+    def test_events_details_keep_optional_fields_and_accents(self):
+        event = EventDetail(
+            timestamp=1, event_type="logon_failure", source_host="NYX-PME",
+            raw_log="Échec d'ouverture de session", actor_user="admin",
+            actor_role="admin", target_resource="//srv-pme/commun",
+        )
+        alert = replace(SAMPLE_ALERT, alert_id="alert-opt", events_details=[event])
+        repo = AlertRepository()
+        repo.save(alert)
+
+        assert repo.get_by_id("alert-opt").events_details == [event]
+
+    def test_empty_events_details_round_trip(self):
+        repo = AlertRepository()
+        repo.save(replace(SAMPLE_ALERT, alert_id="alert-empty", events_details=[]))
+        assert repo.get_by_id("alert-empty").events_details == []
+
+    def test_legacy_row_without_events_details_returns_empty_list(self):
+        get_connection().execute(
+            "INSERT INTO alerts (alert_id, rule_id, severity, target_host, target_ip, timestamp) "
+            "VALUES ('legacy', 'SSH_BRUTEFORCE_001', 'CRITICAL', 'h', '10.0.1.1', 1)"
+        )
+        get_connection().commit()
+        assert AlertRepository().get_by_id("legacy").events_details == []
+
+    def test_corrupt_events_details_returns_empty_list(self):
+        repo = AlertRepository()
+        repo.save(SAMPLE_ALERT)
+        get_connection().execute("UPDATE alerts SET events_details = 'pas du json'")
+        get_connection().commit()
+        assert repo.get_by_id("alert-uuid-001").events_details == []
+
+    def test_replay_backfills_events_details_of_legacy_row(self):
+        get_connection().execute(
+            "INSERT INTO alerts (alert_id, rule_id, severity, target_host, target_ip, timestamp) "
+            "VALUES ('legacy', 'SSH_BRUTEFORCE_001', 'CRITICAL', 'h', '10.0.1.1', 1)"
+        )
+        get_connection().commit()
+        repo = AlertRepository()
+        repo.save(replace(SAMPLE_ALERT, alert_id="legacy"))
+
+        assert repo.get_by_id("legacy").events_details == SAMPLE_ALERT.events_details
 
 
 class TestResponseRepository:
