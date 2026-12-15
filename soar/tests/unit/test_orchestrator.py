@@ -282,22 +282,22 @@ class TestOutcome:
         engine.decide.assert_not_called()
 
 class TestStartStop:
-    def test_start_creates_watcher(self):
+    def test_start_creates_watcher(self, tmp_path):
         orch = AlertOrchestrator(
             parser=MagicMock(spec=AlertParser),
             decision_engine=MagicMock(spec=DecisionEngine),
-            watch_dir=Path("/tmp"),
+            watch_dir=tmp_path,
         )
 
         orch.start()
         assert orch._watcher is not None
         orch.stop()
 
-    def test_double_stop_does_not_crash(self):
+    def test_double_stop_does_not_crash(self, tmp_path):
         orch = AlertOrchestrator(
             parser=MagicMock(spec=AlertParser),
             decision_engine=MagicMock(spec=DecisionEngine),
-            watch_dir=Path("/tmp"),
+            watch_dir=tmp_path,
         )
 
         orch.start()
