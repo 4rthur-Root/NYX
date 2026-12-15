@@ -1,19 +1,19 @@
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from soar.models.alert import Alert
+from soar.models.outcome import OutcomeStatus, ProcessingResult
 from soar.parser import AlertParser, AlertValidationError
 
 logger = logging.getLogger("soar.watcher")
 
-AlertHandlerFn = Callable[[Alert], None]
+AlertHandlerFn = Callable[[Alert], Optional[ProcessingResult]]
 
 
 class AlertFileHandler(FileSystemEventHandler):
@@ -36,31 +36,49 @@ class AlertFileHandler(FileSystemEventHandler):
         if not event.is_directory and event.src_path.endswith(".json"):
             self._process(event.src_path)
 
-    def _process(self, path_str: str):
+    def _process(self, path_str: str) -> None:
         path = Path(path_str)
-        if not path.exists():
-            return
 
         try:
             alert = self._parser.parse_file(path)
+        except FileNotFoundError:
+            logger.debug("Fichier disparu avant lecture: %s", path.name)
+            return
         except AlertValidationError as e:
             logger.warning("Alerte invalide ignorée %s: %s", path.name, e)
             return
         except OSError as e:
             logger.warning("Impossible de lire %s: %s", path.name, e)
             return
+        except Exception:
+            logger.exception("Erreur inattendue en lisant %s", path.name)
+            return
 
         if alert.alert_id in self._seen_ids:
             logger.debug("Alerte déjà traitée, ignorée: %s", alert.alert_id)
             return
 
-        self._seen_ids.add(alert.alert_id)
-        logger.info("Nouvelle alerte: %s [%s] %s", alert.rule_id, alert.severity, alert.alert_id)
+        logger.info(
+            "Nouvelle alerte: %s [%s] %s", alert.rule_id, alert.severity, alert.alert_id
+        )
+        result = self._run_callback(alert)
 
+        if result.status == OutcomeStatus.SUCCESS:
+            self._seen_ids.add(alert.alert_id)
+        elif result.status == OutcomeStatus.REJECTED:
+            logger.warning("Alerte %s rejetée: %s", alert.alert_id, result.reason)
+        else:
+            logger.warning("Alerte %s à réessayer: %s", alert.alert_id, result.reason)
+
+    def _run_callback(self, alert: Alert) -> ProcessingResult:
         try:
-            self._on_alert(alert)
+            result = self._on_alert(alert)
         except Exception:
             logger.exception("Erreur dans le handler pour %s", alert.alert_id)
+            return ProcessingResult.retry("exception du callback")
+        if result is None:
+            return ProcessingResult.success()
+        return result
 
 
 class AlertWatcher:
@@ -74,20 +92,19 @@ class AlertWatcher:
         self._parser = parser
         self._on_alert = on_alert
         self._seen_ids: set[str] = set()
+        self._handler = AlertFileHandler(
+            parser=parser,
+            on_alert=on_alert,
+            seen_ids=self._seen_ids,
+        )
         self._observer: Observer | None = None
 
     def start(self):
         self._watch_dir.mkdir(parents=True, exist_ok=True)
         self._preload_existing()
 
-        handler = AlertFileHandler(
-            parser=self._parser,
-            on_alert=self._on_alert,
-            seen_ids=self._seen_ids,
-        )
-
         self._observer = Observer()
-        self._observer.schedule(handler, str(self._watch_dir), recursive=False)
+        self._observer.schedule(self._handler, str(self._watch_dir), recursive=False)
         self._observer.start()
         logger.info("Watcher démarré sur %s", self._watch_dir)
 
@@ -102,10 +119,4 @@ class AlertWatcher:
             return
         for f in sorted(self._watch_dir.iterdir()):
             if f.suffix == ".json" and f.is_file():
-                try:
-                    alert = self._parser.parse_file(f)
-                    self._seen_ids.add(alert.alert_id)
-                    logger.debug("Préchargée: %s (%s)", f.name, alert.alert_id)
-                    self._on_alert(alert)
-                except (AlertValidationError, OSError) as e:
-                    logger.debug("Ignoré au préchargement %s: %s", f.name, e)
+                self._handler._process(str(f))

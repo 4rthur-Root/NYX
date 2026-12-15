@@ -6,6 +6,7 @@ import pytest
 from watchdog.events import FileSystemEvent, FileSystemMovedEvent
 
 from soar.parser import AlertParser
+from soar.models.outcome import ProcessingResult
 from soar.watcher import AlertFileHandler, AlertWatcher
 
 
@@ -143,3 +144,128 @@ class TestAlertWatcher:
         watcher.start()
         time.sleep(0.2)
         watcher.stop()
+
+ALERT_ID = S1_ALERT["alert_id"]
+
+
+def _write_alert(directory: Path, name: str = "alert_550e.json") -> Path:
+    f = directory / name
+    f.write_text(json.dumps(S1_ALERT))
+    return f
+
+
+class TestCallbackContract:
+    def test_none_result_counts_as_success(self, parser, tmp_alerts):
+        handler = AlertFileHandler(parser=parser, on_alert=lambda a: None)
+
+        handler._process(str(_write_alert(tmp_alerts)))
+
+        assert ALERT_ID in handler._seen_ids
+
+    def test_success_result_marks_alert_as_seen(self, parser, tmp_alerts):
+        handler = AlertFileHandler(
+            parser=parser, on_alert=lambda a: ProcessingResult.success()
+        )
+
+        handler._process(str(_write_alert(tmp_alerts)))
+
+        assert ALERT_ID in handler._seen_ids
+
+    def test_retry_result_allows_reprocessing(self, parser, tmp_alerts):
+        results = [ProcessingResult.retry("panne"), ProcessingResult.success()]
+        calls = []
+
+        def callback(alert):
+            calls.append(alert.alert_id)
+            return results[len(calls) - 1]
+
+        handler = AlertFileHandler(parser=parser, on_alert=callback)
+        f = _write_alert(tmp_alerts)
+
+        handler._process(str(f))
+        assert ALERT_ID not in handler._seen_ids
+
+        handler._process(str(f))
+        assert len(calls) == 2
+        assert ALERT_ID in handler._seen_ids
+
+    def test_rejected_result_is_not_marked_as_seen(self, parser, tmp_alerts):
+        handler = AlertFileHandler(
+            parser=parser, on_alert=lambda a: ProcessingResult.rejected("motif")
+        )
+
+        handler._process(str(_write_alert(tmp_alerts)))
+
+        assert ALERT_ID not in handler._seen_ids
+
+    def test_callback_exception_allows_reprocessing(self, parser, tmp_alerts):
+        calls = []
+
+        def callback(alert):
+            calls.append(alert.alert_id)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            return None
+
+        handler = AlertFileHandler(parser=parser, on_alert=callback)
+        f = _write_alert(tmp_alerts)
+
+        handler._process(str(f))
+        assert ALERT_ID not in handler._seen_ids
+
+        handler._process(str(f))
+        assert len(calls) == 2
+        assert ALERT_ID in handler._seen_ids
+
+    def test_unreadable_file_does_not_call_callback(
+        self, parser, tmp_alerts, monkeypatch
+    ):
+        def deny(path):
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(parser, "parse_file", deny)
+        received = []
+        handler = AlertFileHandler(parser=parser, on_alert=received.append)
+
+        handler._process(str(_write_alert(tmp_alerts)))
+
+        assert received == []
+        assert ALERT_ID not in handler._seen_ids
+
+    def test_binary_file_does_not_crash(self, parser, tmp_alerts):
+        binary = tmp_alerts / "binary.json"
+        binary.write_bytes(b"\xff\xfe\x00\x80")
+        received = []
+        handler = AlertFileHandler(parser=parser, on_alert=received.append)
+
+        handler._process(str(binary))
+
+        assert received == []
+
+
+class TestPreloadContract:
+    def test_preload_survives_callback_exception(self, parser, tmp_alerts):
+        _write_alert(tmp_alerts)
+
+        def boom(alert):
+            raise RuntimeError("boom")
+
+        watcher = AlertWatcher(watch_dir=tmp_alerts, parser=parser, on_alert=boom)
+
+        watcher._preload_existing()
+
+        assert watcher._seen_ids == set()
+
+    def test_preload_skips_binary_file_and_processes_valid_one(
+        self, parser, tmp_alerts
+    ):
+        (tmp_alerts / "binary.json").write_bytes(b"\xff\xfe\x00\x80")
+        _write_alert(tmp_alerts)
+        received = []
+        watcher = AlertWatcher(
+            watch_dir=tmp_alerts, parser=parser, on_alert=received.append
+        )
+
+        watcher._preload_existing()
+
+        assert len(received) == 1
