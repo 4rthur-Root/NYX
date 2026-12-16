@@ -71,17 +71,51 @@ def test_no_reason_file_when_no_reason(tmp_path):
     assert not final.with_name(final.name + ".reason").exists()
 
 
-def test_reason_write_failure_does_not_lose_the_move(tmp_path, monkeypatch):
-    def boom(*args, **kwargs):
+def test_reason_is_written_before_source_is_removed(tmp_path, monkeypatch):
+    src = _src(tmp_path)
+    seen = {}
+    real = archive_module._write_reason
+
+    def spy(archived, reason):
+        seen["source_still_there"] = src.exists()
+        real(archived, reason)
+
+    monkeypatch.setattr(archive_module, "_write_reason", spy)
+
+    archive_file(src, tmp_path / "rejected", reason="motif")
+
+    assert seen == {"source_still_there": True}
+
+
+def test_reason_write_failure_keeps_source_and_leaves_nothing(tmp_path, monkeypatch):
+    def boom(archived, reason):
         raise OSError("disk full")
 
     monkeypatch.setattr(archive_module, "_write_reason", boom)
     src = _src(tmp_path)
+    dest = tmp_path / "rejected"
 
-    final = archive_file(src, tmp_path / "rejected", reason="motif")
+    with pytest.raises(OSError):
+        archive_file(src, dest, reason="motif")
 
-    assert final.exists()
-    assert not src.exists()
+    assert src.exists()
+    assert list(dest.iterdir()) == []
+
+
+def test_partial_reason_file_is_cleaned_up_on_failure(tmp_path, monkeypatch):
+    def partial(archived, reason):
+        archived.with_name(archived.name + ".reason").write_text("partiel")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(archive_module, "_write_reason", partial)
+    src = _src(tmp_path)
+    dest = tmp_path / "rejected"
+
+    with pytest.raises(OSError):
+        archive_file(src, dest, reason="motif")
+
+    assert src.exists()
+    assert list(dest.iterdir()) == []
 
 
 def test_missing_source_raises_filenotfound(tmp_path):
@@ -103,6 +137,25 @@ def test_failed_unlink_leaves_no_copy(tmp_path, monkeypatch):
 
     with pytest.raises(PermissionError):
         archive_file(src, dest)
+
+    assert src.exists()
+    assert list(dest.iterdir()) == []
+
+
+def test_failed_unlink_also_removes_reason_file(tmp_path, monkeypatch):
+    src = _src(tmp_path)
+    dest = tmp_path / "rejected"
+    real_unlink = os.unlink
+
+    def fake_unlink(path, *args, **kwargs):
+        if Path(path) == src:
+            raise PermissionError("denied")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(archive_module.os, "unlink", fake_unlink)
+
+    with pytest.raises(PermissionError):
+        archive_file(src, dest, reason="motif")
 
     assert src.exists()
     assert list(dest.iterdir()) == []
