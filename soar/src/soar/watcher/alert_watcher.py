@@ -284,24 +284,37 @@ class AlertFileHandler(FileSystemEventHandler):
         )
 
 
+RESCAN_INTERVAL_S = 30.0
+RESCAN_JOIN_TIMEOUT_S = 5.0
+
+
 class AlertWatcher:
     def __init__(
         self,
         watch_dir: str | Path,
         parser: AlertParser,
         on_alert: AlertHandlerFn,
+        rescan_interval_s: float = RESCAN_INTERVAL_S,
+        retry_delay_s: float = RETRY_DELAY_S,
     ):
         self._watch_dir = Path(watch_dir)
         self._parser = parser
         self._on_alert = on_alert
+        self._rescan_interval_s = rescan_interval_s
         self._seen_ids: set[str] = set()
+        # Un fichier invalide n'est rejeté que si son mtime dépasse 2 intervalles.
+        grace = 2 * rescan_interval_s if rescan_interval_s > 0 else INVALID_GRACE_S
         self._handler = AlertFileHandler(
             parser=parser,
             on_alert=on_alert,
             seen_ids=self._seen_ids,
             watch_dir=self._watch_dir,
+            invalid_grace_s=grace,
+            retry_delay_s=retry_delay_s,
         )
         self._observer: Observer | None = None
+        self._rescan_thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
 
     def start(self):
         self._watch_dir.mkdir(parents=True, exist_ok=True)
@@ -310,13 +323,43 @@ class AlertWatcher:
         self._observer = Observer()
         self._observer.schedule(self._handler, str(self._watch_dir), recursive=False)
         self._observer.start()
-        logger.info("Watcher démarré sur %s", self._watch_dir)
+
+        self._stop_event.clear()
+        if self._rescan_interval_s > 0:
+            self._rescan_thread = threading.Thread(
+                target=self._rescan_loop, name="alert-rescan", daemon=True
+            )
+            self._rescan_thread.start()
+        logger.info(
+            "Watcher démarré sur %s (rescan toutes les %.0f s)",
+            self._watch_dir,
+            self._rescan_interval_s,
+        )
 
     def stop(self):
+        self._stop_event.set()
+        thread = self._rescan_thread
+        if thread is not None:
+            thread.join(timeout=RESCAN_JOIN_TIMEOUT_S)
+            if thread.is_alive():
+                logger.warning(
+                    "Le thread de rescan est toujours actif après %.0f s "
+                    "(callback en cours ?)",
+                    RESCAN_JOIN_TIMEOUT_S,
+                )
+            else:
+                self._rescan_thread = None
         if self._observer is not None:
             self._observer.stop()
             self._observer.join(timeout=5)
             logger.info("Watcher arrêté")
+
+    def _rescan_loop(self):
+        while not self._stop_event.wait(self._rescan_interval_s):
+            try:
+                self._handler.rescan_once()
+            except Exception:
+                logger.exception("Erreur pendant le rescan")
 
     def _preload_existing(self):
         if not self._watch_dir.exists():

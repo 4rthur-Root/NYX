@@ -770,3 +770,82 @@ class TestRescan:
         t2.join(5)
 
         assert len(calls) == 1
+
+class TestRescanThread:
+    @staticmethod
+    def _watcher(parser, directory, callback=lambda a: None, **kwargs):
+        options = dict(rescan_interval_s=0.05, retry_delay_s=0)
+        options.update(kwargs)
+        return AlertWatcher(
+            watch_dir=directory, parser=parser, on_alert=callback, **options
+        )
+
+    def test_rescan_thread_retries_without_any_new_event(self, parser, tmp_alerts):
+        calls = []
+        results = iter([ProcessingResult.retry("panne"), ProcessingResult.success()])
+
+        def callback(alert):
+            calls.append(alert.alert_id)
+            return next(results)
+
+        f = _write_alert(tmp_alerts)
+        target = tmp_alerts / "processed" / f.name
+        watcher = self._watcher(parser, tmp_alerts, callback)
+
+        watcher.start()
+        try:
+            deadline = time.time() + 3
+            while time.time() < deadline and not target.exists():
+                time.sleep(0.02)
+        finally:
+            watcher.stop()
+
+        assert target.exists()
+        assert len(calls) == 2
+
+    def test_stop_joins_the_rescan_thread(self, parser, tmp_alerts):
+        watcher = self._watcher(parser, tmp_alerts)
+        watcher.start()
+        thread = watcher._rescan_thread
+        assert thread is not None and thread.is_alive()
+
+        watcher.stop()
+
+        assert not thread.is_alive()
+
+    def test_stop_does_not_wait_for_the_interval(self, parser, tmp_alerts):
+        watcher = self._watcher(parser, tmp_alerts, rescan_interval_s=30)
+        watcher.start()
+        started = time.time()
+
+        watcher.stop()
+
+        assert time.time() - started < 3
+
+    def test_zero_interval_disables_the_thread(self, parser, tmp_alerts):
+        watcher = self._watcher(parser, tmp_alerts, rescan_interval_s=0)
+        watcher.start()
+        try:
+            assert watcher._rescan_thread is None
+        finally:
+            watcher.stop()
+
+    def test_rescan_exception_does_not_stop_the_thread(self, parser, tmp_alerts):
+        watcher = self._watcher(parser, tmp_alerts)
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+
+        watcher._handler.rescan_once = flaky
+        watcher.start()
+        try:
+            deadline = time.time() + 3
+            while time.time() < deadline and len(calls) < 3:
+                time.sleep(0.02)
+        finally:
+            watcher.stop()
+
+        assert len(calls) >= 3
