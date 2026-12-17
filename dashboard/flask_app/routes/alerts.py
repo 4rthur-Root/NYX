@@ -116,6 +116,17 @@ def alerts_index():
         total=total,
     )
 
+def _parse_events(raw) -> list[dict]:
+    """events_details: liste (mode mock) ou chaîne JSON (base SOAR)."""
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return []
 
 @alerts_bp.route("/alerts/<alert_id>")
 def alert_detail(alert_id: str):
@@ -138,7 +149,6 @@ def alert_detail(alert_id: str):
                 alert = a
                 break
 
-    if alert and alert.get("events_details"):
-        events = alert.get("events_details", [])
-
+    if alert:
+            events = _parse_events(alert.get("events_details"))
     return render_template("alerts/detail.html", alert=alert, events=events)

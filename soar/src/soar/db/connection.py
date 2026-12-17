@@ -1,38 +1,74 @@
 from __future__ import annotations
 
-import time
 import logging
 import sqlite3
+import threading
+import time
 from pathlib import Path
-from typing import Optional
 
 from soar.config.settings import settings
 
 logger = logging.getLogger("soar.db")
 
-_connection: Optional[sqlite3.Connection] = None
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+BUSY_TIMEOUT_S = 5.0
+
+# Une connexion par thread : SQLite gère les transactions par connexion, donc
+# partager une connexion entre threads mélange leurs transactions.
+_local = threading.local()
+_registry_lock = threading.Lock()
+_registry: list[sqlite3.Connection] = []
+_generation = 0
+
+
+def _open_connection() -> sqlite3.Connection:
+    db_path = settings.database_path
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    # check_same_thread=False uniquement pour que close_connection() puisse
+    # fermer depuis un thread les connexions ouvertes par les autres ;
+    # chaque thread n'utilise que la sienne.
+    conn = sqlite3.connect(
+        str(db_path), check_same_thread=False, timeout=BUSY_TIMEOUT_S
+    )
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    logger.info(
+        "Connexion SQLite ouverte: %s (thread %s)",
+        db_path,
+        threading.current_thread().name,
+    )
+    return conn
 
 
 def get_connection() -> sqlite3.Connection:
-    global _connection
-    if _connection is None:
-        db_path = settings.database_path
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        _connection = sqlite3.connect(str(db_path), check_same_thread=False)
-        _connection.row_factory = sqlite3.Row
-        _connection.execute("PRAGMA journal_mode=WAL")
-        _connection.execute("PRAGMA foreign_keys=ON")
-        logger.info("Connexion SQLite ouverte: %s", db_path)
-    return _connection
+    conn = getattr(_local, "connection", None)
+    if conn is not None and _local.generation == _generation:
+        return conn
+
+    new_conn = _open_connection()
+    with _registry_lock:
+        _registry.append(new_conn)
+        _local.generation = _generation
+    _local.connection = new_conn
+    return new_conn
 
 
 def close_connection():
-    global _connection
-    if _connection is not None:
-        _connection.close()
-        _connection = None
-        logger.info("Connexion SQLite fermée")
+    """Ferme les connexions de tous les threads ; chacun en rouvrira une."""
+    global _generation
+    with _registry_lock:
+        conns = list(_registry)
+        _registry.clear()
+        _generation += 1
+    for conn in conns:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            logger.exception("Erreur à la fermeture d'une connexion SQLite")
+    _local.connection = None
+    if conns:
+        logger.info("Connexions SQLite fermées (%d)", len(conns))
 
 
 def _ensure_migrations_table(conn: sqlite3.Connection) -> None:
@@ -52,7 +88,7 @@ def _applied_versions(conn: sqlite3.Connection) -> set[str]:
 
 def _apply_migration(conn: sqlite3.Connection, path: Path) -> None:
     sql = path.read_text(encoding="utf-8")
-    conn.commit()  
+    conn.commit()
     conn.execute("PRAGMA foreign_keys=OFF")
     try:
         conn.executescript(sql)

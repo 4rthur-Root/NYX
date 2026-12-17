@@ -4,8 +4,10 @@ import json
 from pathlib import Path
 
 import pytest
+import sqlite3
 
 from flask_app.app import create_app
+from flask_app.routes.alerts import _parse_events
 
 
 @pytest.fixture
@@ -73,3 +75,55 @@ class TestHealthRoute:
         assert resp.status_code == 200
         data = json.loads(resp.data)
         assert data["status"] == "ok"
+        
+class TestParseEvents:
+    def test_accepts_list_and_json_string(self):
+        events = [{"event_type": "ssh_failure", "raw_log": "Failed password"}]
+        assert _parse_events(events) == events
+        assert _parse_events(json.dumps(events)) == events
+
+    def test_is_tolerant(self):
+        assert _parse_events(None) == []
+        assert _parse_events("") == []
+        assert _parse_events("pas du json") == []
+        assert _parse_events('{"pas": "une liste"}') == []
+
+
+class TestAlertDetailFromDatabase:
+    @pytest.fixture
+    def db_client(self, tmp_path):
+        db = tmp_path / "soar.db"
+        conn = sqlite3.connect(db)
+        conn.execute(
+            """CREATE TABLE alerts (
+                alert_id TEXT PRIMARY KEY, rule_id TEXT, severity TEXT,
+                attacker_ip TEXT, target_host TEXT, target_ip TEXT,
+                mitre_tactic TEXT, mitre_technique TEXT, events_count INTEGER,
+                timestamp INTEGER, created_at INTEGER, events_details TEXT)"""
+        )
+        events = [{
+            "timestamp": 1749999940000, "event_type": "ssh_failure",
+            "source_host": "debian-server", "raw_log": "Failed password from 1.2.3.4",
+            "actor_user": None, "actor_role": None, "target_resource": None,
+        }]
+        conn.execute(
+            "INSERT INTO alerts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("alert-db-1", "SSH_BRUTEFORCE_001", "CRITICAL", "1.2.3.4", "debian-server",
+             "10.0.1.20", "TA0006", "T1110", 1, 1750000000000, 1, json.dumps(events)),
+        )
+        conn.commit()
+        conn.close()
+
+        app = create_app()
+        app.config["TESTING"] = True
+        app.config["MOCK_MODE"] = False
+        app.config["SOAR_DB_PATH"] = str(db)
+        return app.test_client()
+
+    def test_events_are_rendered_as_events_not_characters(self, db_client):
+        resp = db_client.get("/alerts/alert-db-1")
+        html = resp.data.decode("utf-8")
+
+        assert resp.status_code == 200
+        assert "Failed password from 1.2.3.4" in html
+        assert html.count("timeline-item") == 1

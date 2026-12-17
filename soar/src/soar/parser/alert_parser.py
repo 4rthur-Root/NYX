@@ -30,11 +30,13 @@ class AlertParser:
 
     def parse_file(self, file_path: str | Path) -> Alert:
         path = Path(file_path)
-        try:
-            with open(path) as f:
+        with open(path, encoding="utf-8") as f:
+            try:
                 data: dict[str, Any] = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            raise AlertValidationError(f"Impossible de lire {path}: {e}") from e
+            except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                raise AlertValidationError(
+                    f"Contenu illisible dans {path}: {e}"
+                ) from e
 
         return self.parse_dict(data)
 
