@@ -1,5 +1,7 @@
 import json
 import os
+import threading
+from soar.watcher.archive import archive_file as real_archive_file
 import time
 from pathlib import Path
 
@@ -271,15 +273,16 @@ class TestPreloadContract:
 
         assert len(received) == 1
         
-def _make_old(path: Path, seconds: int = 60) -> None:
+def _make_old(path: Path, seconds: int = 600) -> None:
     old = time.time() - seconds
     os.utime(path, (old, old))
 
-
 class TestArchiving:
     @staticmethod
-    def _handler(parser, directory, callback=lambda a: None):
-        return AlertFileHandler(parser=parser, on_alert=callback, watch_dir=directory)
+    def _handler(parser, directory, callback=lambda a: None, **kwargs):
+        return AlertFileHandler(
+            parser=parser, on_alert=callback, watch_dir=directory, **kwargs
+        )
 
     def test_success_moves_file_to_processed(self, parser, tmp_alerts):
         handler = self._handler(parser, tmp_alerts)
@@ -380,7 +383,10 @@ class TestArchiving:
     ):
         calls = []
         handler = self._handler(
-            parser, tmp_alerts, lambda a: calls.append(a.alert_id)
+            parser,
+            tmp_alerts,
+            lambda a: calls.append(a.alert_id),
+            retry_delay_s=0,
         )
         f = _write_alert(tmp_alerts)
 
@@ -399,6 +405,7 @@ class TestArchiving:
         assert len(calls) == 1
         assert not f.exists()
         assert (tmp_alerts / "processed" / f.name).exists()
+
 
     def test_events_from_processed_dir_are_ignored(self, parser, tmp_alerts):
         processed = tmp_alerts / "processed"
@@ -477,4 +484,289 @@ class TestWatcherArchiving:
             watcher.stop()
 
         assert target.exists()
+        assert len(calls) == 1
+        
+class FakeClock:
+    def __init__(self, start: float = 1000.0):
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _state_handler(parser, directory, callback, clock, **kwargs):
+    options = dict(
+        retry_delay_s=10,
+        max_attempts=3,
+        max_move_attempts=3,
+        invalid_grace_s=60,
+        clock=clock,
+    )
+    options.update(kwargs)
+    return AlertFileHandler(
+        parser=parser, on_alert=callback, watch_dir=directory, **options
+    )
+
+
+def _failing_archive(monkeypatch, failures: int) -> list:
+    attempts: list = []
+
+    def fake(src, dest_dir, reason=None):
+        attempts.append(src)
+        if len(attempts) <= failures:
+            raise PermissionError("denied")
+        return real_archive_file(src, dest_dir, reason)
+
+    monkeypatch.setattr("soar.watcher.alert_watcher.archive_file", fake)
+    return attempts
+
+
+def _retry_forever(calls):
+    def callback(alert):
+        calls.append(alert.alert_id)
+        return ProcessingResult.retry("panne")
+
+    return callback
+
+
+class TestRetryState:
+    def test_event_during_delay_does_not_retry(self, parser, tmp_alerts):
+        clock, calls = FakeClock(), []
+        handler = _state_handler(parser, tmp_alerts, _retry_forever(calls), clock)
+        f = _write_alert(tmp_alerts)
+
+        handler._process(str(f))
+        handler._process(str(f))
+        assert len(calls) == 1
+
+        clock.advance(10)
+        handler._process(str(f))
+        assert len(calls) == 2
+
+    def test_rescan_retries_after_delay(self, parser, tmp_alerts):
+        clock, calls = FakeClock(), []
+        handler = _state_handler(parser, tmp_alerts, _retry_forever(calls), clock)
+        _write_alert(tmp_alerts)
+
+        handler.rescan_once()
+        handler.rescan_once()
+        assert len(calls) == 1
+
+        clock.advance(10)
+        handler.rescan_once()
+        assert len(calls) == 2
+
+    def test_success_after_retry_archives_and_clears_state(self, parser, tmp_alerts):
+        clock = FakeClock()
+        results = iter([ProcessingResult.retry("panne"), ProcessingResult.success()])
+        handler = _state_handler(parser, tmp_alerts, lambda a: next(results), clock)
+        f = _write_alert(tmp_alerts)
+
+        handler._process(str(f))
+        assert f.exists()
+
+        clock.advance(10)
+        handler._process(str(f))
+
+        assert not f.exists()
+        assert (tmp_alerts / "processed" / f.name).exists()
+        assert handler._states == {}
+
+    def test_max_attempts_moves_file_to_rejected_with_reason(self, parser, tmp_alerts):
+        clock, calls = FakeClock(), []
+        handler = _state_handler(parser, tmp_alerts, _retry_forever(calls), clock)
+        f = _write_alert(tmp_alerts)
+
+        for _ in range(3):
+            handler._process(str(f))
+            clock.advance(10)
+
+        assert len(calls) == 3
+        assert not f.exists()
+        assert (tmp_alerts / "rejected" / f.name).exists()
+        text = (tmp_alerts / "rejected" / (f.name + ".reason")).read_text()
+        assert "nombre maximal de tentatives atteint" in text
+        assert "panne" in text
+        assert handler._states == {}
+
+    def test_recent_invalid_file_does_not_count_attempts(self, parser, tmp_alerts):
+        clock = FakeClock()
+        handler = _state_handler(parser, tmp_alerts, lambda a: None, clock)
+        bad = tmp_alerts / "bad.json"
+        bad.write_text("not valid json")
+
+        for _ in range(5):
+            handler._process(str(bad))
+            clock.advance(10)
+
+        assert bad.exists()
+        assert handler._states == {}
+
+        _make_old(bad)
+        handler._process(str(bad))
+
+        assert not bad.exists()
+        assert (tmp_alerts / "rejected" / "bad.json").exists()
+
+    def test_state_dropped_when_file_disappears(self, parser, tmp_alerts):
+        clock, calls = FakeClock(), []
+        handler = _state_handler(parser, tmp_alerts, _retry_forever(calls), clock)
+        f = _write_alert(tmp_alerts)
+
+        handler._process(str(f))
+        assert f.name in handler._states
+
+        f.unlink()
+        handler.rescan_once()
+
+        assert handler._states == {}
+
+
+class TestPendingMove:
+    def test_failed_move_is_retried_by_rescan_without_callback(
+        self, parser, tmp_alerts, monkeypatch
+    ):
+        clock, calls = FakeClock(), []
+        handler = _state_handler(
+            parser, tmp_alerts, lambda a: calls.append(a.alert_id), clock
+        )
+        f = _write_alert(tmp_alerts)
+        _failing_archive(monkeypatch, failures=1)
+
+        handler._process(str(f))
+
+        assert f.exists()
+        assert ALERT_ID in handler._seen_ids
+        assert len(calls) == 1
+
+        clock.advance(10)
+        handler.rescan_once()
+
+        assert not f.exists()
+        assert (tmp_alerts / "processed" / f.name).exists()
+        assert len(calls) == 1
+
+    def test_failed_move_waits_for_delay(self, parser, tmp_alerts, monkeypatch):
+        clock = FakeClock()
+        handler = _state_handler(parser, tmp_alerts, lambda a: None, clock)
+        f = _write_alert(tmp_alerts)
+        attempts = _failing_archive(monkeypatch, failures=1)
+
+        handler._process(str(f))
+        handler.rescan_once()
+        assert len(attempts) == 1
+
+        clock.advance(10)
+        handler.rescan_once()
+
+        assert len(attempts) == 2
+        assert (tmp_alerts / "processed" / f.name).exists()
+
+    def test_move_attempts_are_capped_then_stuck(
+        self, parser, tmp_alerts, monkeypatch, caplog
+    ):
+        clock, calls = FakeClock(), []
+        handler = _state_handler(
+            parser, tmp_alerts, lambda a: calls.append(a.alert_id), clock
+        )
+        f = _write_alert(tmp_alerts)
+        attempts = _failing_archive(monkeypatch, failures=100)
+
+        handler._process(str(f))
+        for _ in range(5):
+            clock.advance(10)
+            handler.rescan_once()
+
+        assert len(attempts) == 3
+        assert f.exists()
+        assert len(calls) == 1
+        assert any("abandonné" in r.getMessage() for r in caplog.records)
+        assert not (tmp_alerts / "rejected").exists()
+
+    def test_rejected_move_failure_keeps_reason_for_retry(
+        self, parser, tmp_alerts, monkeypatch
+    ):
+        clock = FakeClock()
+        handler = _state_handler(
+            parser,
+            tmp_alerts,
+            lambda a: ProcessingResult.rejected("motif précis"),
+            clock,
+        )
+        f = _write_alert(tmp_alerts)
+        _failing_archive(monkeypatch, failures=1)
+
+        handler._process(str(f))
+        assert f.exists()
+
+        clock.advance(10)
+        handler.rescan_once()
+
+        assert not f.exists()
+        text = (tmp_alerts / "rejected" / (f.name + ".reason")).read_text()
+        assert "motif précis" in text
+
+
+class TestRescan:
+    def test_rescan_ignores_non_json_and_subdirectories(self, parser, tmp_alerts):
+        calls = []
+        handler = _state_handler(
+            parser, tmp_alerts, lambda a: calls.append(a.alert_id), FakeClock()
+        )
+        (tmp_alerts / "alert_x.json.tmp").write_text(json.dumps(S1_ALERT))
+        sub = tmp_alerts / "processed"
+        sub.mkdir()
+        _write_alert(sub, "alert_y.json")
+
+        handler.rescan_once()
+
+        assert calls == []
+
+    def test_rescan_processes_existing_files(self, parser, tmp_alerts):
+        calls = []
+        handler = _state_handler(
+            parser, tmp_alerts, lambda a: calls.append(a.alert_id), FakeClock()
+        )
+        other_id = "660e8400-e29b-41d4-a716-446655440000"
+        _write_alert(tmp_alerts, "alert_a.json")
+        (tmp_alerts / "alert_b.json").write_text(
+            json.dumps(dict(S1_ALERT, alert_id=other_id))
+        )
+
+        handler.rescan_once()
+
+        assert set(calls) == {ALERT_ID, other_id}
+
+    def test_rescan_without_watch_dir_is_noop(self, parser, tmp_alerts):
+        received = []
+        handler = AlertFileHandler(parser=parser, on_alert=received.append)
+        _write_alert(tmp_alerts)
+
+        handler.rescan_once()
+
+        assert received == []
+
+    def test_concurrent_events_are_serialized(self, parser, tmp_alerts):
+        calls = []
+
+        def slow(alert):
+            calls.append(alert.alert_id)
+            time.sleep(0.3)
+
+        handler = AlertFileHandler(
+            parser=parser, on_alert=slow, watch_dir=tmp_alerts
+        )
+        f = _write_alert(tmp_alerts)
+        t1 = threading.Thread(target=handler._process, args=(str(f),))
+        t2 = threading.Thread(target=handler._process, args=(str(f),))
+
+        t1.start()
+        time.sleep(0.05)
+        t2.start()
+        t1.join(5)
+        t2.join(5)
+
         assert len(calls) == 1
